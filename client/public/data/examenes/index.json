@@ -1,0 +1,28 @@
+[
+    {
+        "id":  "tai-1188-2025-libre-ordinario",
+        "anio":  2025,
+        "turno":  "LIBRE",
+        "tipo_prueba":  "ORDINARIO",
+        "fecha_examen":  null,
+        "titulo":  "TAI 1188 - Convocatoria 2025 (Acceso Libre, Ordinario - Modelo A)",
+        "plantilla_tipo":  "DEFINITIVA",
+        "duracion_minutos":  120,
+        "archivo":  "tai-1188-2025-libre-ordinario.json",
+        "total_teoria":  85,
+        "total_supuestos":  2
+    },
+    {
+        "id":  "tai-1188-2025-libre-extraordinario",
+        "anio":  2025,
+        "turno":  "LIBRE",
+        "tipo_prueba":  "EXTRAORDINARIO",
+        "fecha_examen":  null,
+        "titulo":  "TAI 1188 - Convocatoria 2025 (Acceso Libre, Extraordinario)",
+        "plantilla_tipo":  "DEFINITIVA",
+        "duracion_minutos":  120,
+        "archivo":  "tai-1188-2025-libre-extraordinario.json",
+        "total_teoria":  85,
+        "total_supuestos":  2
+    }
+]

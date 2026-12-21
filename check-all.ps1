@@ -1,17 +1,20 @@
 $ErrorActionPreference = "Continue"
 $root = $PSScriptRoot
 $fallos = 0
+$avisos = 0
 
 function Check-Ok($msg)   { Write-Host "  [OK]   $msg" -ForegroundColor Green }
-function Check-Warn($msg) { Write-Host "  [WARN] $msg" -ForegroundColor Yellow }
+function Check-Warn($msg) { Write-Host "  [WARN] $msg" -ForegroundColor Yellow; $script:avisos++ }
 function Check-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:fallos++ }
 
-Write-Host "`n=== AUDITORIA DE PROYECTO: opo-saas-core ===" -ForegroundColor Cyan
+Write-Host "`n=== AUDITORIA DE PROYECTO: tai-app / opo-saas-core ===" -ForegroundColor Cyan
 
 # 1. Existencia de archivos clave
 Write-Host "`n1. Estructura de archivos:" -ForegroundColor White
 $archivos = @(
     "package.json",
+    ".gitignore",
+    ".github\workflows\deploy-pages.yml",
     "server\package.json",
     "server\tsconfig.json",
     "server\src\index.ts",
@@ -35,7 +38,10 @@ $archivos = @(
     "client\src\main.tsx",
     "client\src\App.tsx",
     "client\src\index.css",
-    "client\src\services\api.ts"
+    "client\src\vite-env.d.ts",
+    "client\src\services\api.ts",
+    "client\public\data\tai-1188.json",
+    "client\public\data\examenes\index.json"
 )
 
 foreach ($rel in $archivos) {
@@ -48,32 +54,105 @@ foreach ($rel in $archivos) {
     }
 }
 
-# 2. Validacion de archivos JSON
-Write-Host "`n2. Validacion JSON:" -ForegroundColor White
+# Scripts opcionales para importar examenes oficiales a SQLite local
+foreach ($rel in @("server\scripts\migrate-oficiales.ts", "server\scripts\import-oficiales.ts")) {
+    $full = Join-Path $root $rel
+    if ((Test-Path $full) -and ((Get-Item $full).Length -gt 0)) {
+        Check-Ok "$rel (local SQLite)"
+    } else {
+        Check-Warn "Aun no existe $rel (solo necesario para SQLite local)"
+    }
+}
+
+# Archivos residuales/obsoletos del proyecto base
+$obsoletos = @(
+    "client\npm",
+    "client\rm",
+    "scripts\check-all.ps1",
+    "server\src\services\boeIngest.ts",
+    "server\scripts\seed-1616.ts",
+    "server\scripts\seed-supuesto-demo.ts"
+)
+foreach ($rel in $obsoletos) {
+    if (Test-Path (Join-Path $root $rel)) {
+        Check-Warn "Archivo residual/obsoleto presente: $rel"
+    }
+}
+
+# 2. Validacion de archivos JSON base y examenes oficiales
+Write-Host "`n2. Validacion JSON y examenes TAI 1188:" -ForegroundColor White
 $jsons = @(
     "package.json",
     "server\package.json",
     "server\tsconfig.json",
     "client\package.json",
-    "client\tsconfig.json"
+    "client\tsconfig.json",
+    "client\public\data\tai-1188.json",
+    "client\public\data\examenes\index.json"
 )
 foreach ($rel in $jsons) {
     $full = Join-Path $root $rel
     if (Test-Path $full) {
         try {
-            Get-Content $full -Raw | ConvertFrom-Json | Out-Null
+            $raw = [System.IO.File]::ReadAllText($full, [System.Text.Encoding]::UTF8)
+            $null = $raw | ConvertFrom-Json
             Check-Ok "$rel es JSON valido"
         } catch {
-            Check-Fail "$rel tiene errores de sintaxis JSON"
+            Check-Fail "$rel tiene errores de sintaxis JSON: $($_.Exception.Message)"
         }
+    }
+}
+
+$examenesDir = Join-Path $root "client\public\data\examenes"
+$indexPath = Join-Path $examenesDir "index.json"
+if (Test-Path $indexPath) {
+    try {
+        $manifestRaw = [System.IO.File]::ReadAllText($indexPath, [System.Text.Encoding]::UTF8)
+        $manifestObj = $manifestRaw | ConvertFrom-Json
+        $manifestList = if ($null -ne $manifestObj) { @($manifestObj) } else { @() }
+        if ($manifestList.Count -eq 0) {
+            Check-Warn "index.json no lista todavia ningun examen oficial"
+        }
+        foreach ($entry in $manifestList) {
+            $exPath = Join-Path $examenesDir $entry.archivo
+            if (-not (Test-Path $exPath)) {
+                Check-Fail "index.json referencia '$($entry.archivo)' pero no existe"
+                continue
+            }
+            try {
+                $exRaw = [System.IO.File]::ReadAllText($exPath, [System.Text.Encoding]::UTF8)
+                $ex = $exRaw | ConvertFrom-Json
+                $p1 = if ($null -ne $ex.preguntas_parte1) { @($ex.preguntas_parte1) } else { @() }
+                $sups = if ($null -ne $ex.supuestos) { @($ex.supuestos) } else { @() }
+                $sinRespuesta = 0
+                foreach ($q in $p1) {
+                    if (-not $q.anulada -and ($q.correcta -cnotin @("A","B","C","D"))) { $sinRespuesta++ }
+                }
+                foreach ($s in $sups) {
+                    $sPregs = if ($null -ne $s.preguntas) { @($s.preguntas) } else { @() }
+                    foreach ($q in $sPregs) {
+                        if (-not $q.anulada -and ($q.correcta -cnotin @("A","B","C","D"))) { $sinRespuesta++ }
+                    }
+                }
+                if ($sinRespuesta -gt 0) {
+                    Check-Fail "$($entry.archivo): $sinRespuesta pregunta(s) no anulada(s) sin respuesta A/B/C/D"
+                } else {
+                    Check-Ok "$($entry.archivo) valido ($($p1.Count) P1, $($sups.Count) supuestos)"
+                }
+            } catch {
+                Check-Fail "$($entry.archivo) esta truncado o malformado: $($_.Exception.Message)"
+            }
+        }
+    } catch {
+        Check-Fail "No se pudo validar el contenido de index.json"
     }
 }
 
 # 3. Revision de codificacion (mojibake UTF-8 usando escapes Unicode puros)
 Write-Host "`n3. Codificacion de caracteres (UTF-8):" -ForegroundColor White
 $patronMojibake = '\u00C3[\u00A1\u00A9\u00AD\u00B3\u00BA\u00B1\u201C]|\u00E2\u0153\u2026|\u00F0\u0178'
-$codigoFiles = Get-ChildItem -Path $root -Recurse -Include *.ts,*.tsx,*.css,*.html,*.sql |
-    Where-Object { $_.FullName -notmatch "\\node_modules\\|\\dist\\" }
+$codigoFiles = Get-ChildItem -Path $root -Recurse -Include *.ts,*.tsx,*.css,*.html,*.sql,*.json,*.yml,*.yaml |
+    Where-Object { $_.FullName -notmatch "\\node_modules\\|\\dist\\" -and $_.Name -ne "package-lock.json" }
 
 $conMojibake = @()
 foreach ($f in $codigoFiles) {
@@ -88,46 +167,66 @@ if ($conMojibake.Count -eq 0) {
     foreach ($m in $conMojibake) { Check-Warn "Posible mojibake en $m" }
 }
 
-# 4. Comprobacion de TypeScript (Backend)
-Write-Host "`n4. TypeScript Backend (server):" -ForegroundColor White
-Push-Location (Join-Path $root "server")
-$tscServer = npx tsc --noEmit 2>&1
-if ($LASTEXITCODE -eq 0) {
-    Check-Ok "server compila sin errores de tipos"
-} else {
-    Check-Fail "Errores de TypeScript en server:"
-    $tscServer | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkRed }
+# 4 y 5. Comprobacion de Node y TypeScript (sin falsos OK)
+$nodeOk = $false
+$nodeMsg = "desconocido"
+try {
+    $global:LASTEXITCODE = 1
+    $nodeVer = & node -v 2>&1
+    if ($? -and $LASTEXITCODE -eq 0 -and ("$nodeVer".Trim() -match '^v\d+')) {
+        $nodeOk = $true
+        $nodeMsg = "$nodeVer".Trim()
+    } else {
+        $nodeMsg = ("$nodeVer" -split "`n")[0].Trim()
+    }
+} catch {
+    $nodeMsg = $_.Exception.Message
 }
-Pop-Location
 
-# 5. Comprobacion de TypeScript (Frontend)
-Write-Host "`n5. TypeScript Frontend (client):" -ForegroundColor White
-Push-Location (Join-Path $root "client")
-$tscClient = npx tsc --noEmit 2>&1
-if ($LASTEXITCODE -eq 0) {
-    Check-Ok "client compila sin errores de tipos"
-} else {
-    Check-Fail "Errores de TypeScript en client:"
-    $tscClient | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkRed }
+function Run-TscCheck($label, $subdir) {
+    Write-Host "`n$label" -ForegroundColor White
+    if (-not $nodeOk) {
+        Check-Warn "node.exe bloqueado o no disponible ($nodeMsg); se omite tsc local"
+        return
+    }
+    Push-Location (Join-Path $root $subdir)
+    try {
+        $global:LASTEXITCODE = 1
+        $tscOut = & npx.cmd tsc --noEmit 2>&1
+        $ok = ($? -and $LASTEXITCODE -eq 0)
+    } catch {
+        $tscOut = @($_.Exception.Message)
+        $ok = $false
+    }
+    Pop-Location
+
+    if ($ok) {
+        Check-Ok "$subdir compila sin errores de tipos"
+    } else {
+        Check-Fail "Errores de TypeScript en ${subdir}:"
+        $tscOut | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkRed }
+    }
 }
-Pop-Location
 
-# 6. Base de datos SQLite
-Write-Host "`n6. Base de datos SQLite:" -ForegroundColor White
+Run-TscCheck "4. TypeScript Backend (server):" "server"
+Run-TscCheck "5. TypeScript Frontend (client):" "client"
+
+# 6. Base de datos SQLite (solo necesaria en modo backend local)
+Write-Host "`n6. Base de datos SQLite (local):" -ForegroundColor White
 $dbPath = Join-Path $root "data\db\opo_core.sqlite"
 if (Test-Path $dbPath) {
     $sizeKB = [math]::Round((Get-Item $dbPath).Length / 1KB, 1)
     Check-Ok "data\db\opo_core.sqlite presente ($sizeKB KB)"
 } else {
-    Check-Warn "No existe data\db\opo_core.sqlite (ejecuta los scripts de seed/ingesta)"
+    Check-Warn "No existe data\db\opo_core.sqlite (normal si solo usas GitHub Pages)"
 }
 
 # Resumen final
 Write-Host "`n=========================================" -ForegroundColor Cyan
 if ($fallos -eq 0) {
-    Write-Host "RESULTADO: TODO CORRECTO (0 fallos)" -ForegroundColor Green
+    Write-Host "RESULTADO: 0 fallos, $avisos aviso(s)" -ForegroundColor Green
     exit 0
 } else {
-    Write-Host "RESULTADO: $fallos fallo(s) detectado(s)" -ForegroundColor Red
+    Write-Host "RESULTADO: $fallos fallo(s), $avisos aviso(s)" -ForegroundColor Red
     exit 1
 }

@@ -1,16 +1,30 @@
 import { useEffect, useState } from 'react';
 import {
+  IS_STATIC_MODE,
   buscarBOE,
+  cargarExamenOficial,
   corregirSimulacro,
   corregirSimulacroOficial,
   crearApunte,
   cruzarApunteBOE,
   generarCapsulaAudio,
+  generarParte1Mixto,
   generarSimulacro,
   generarSimulacroOficial,
+  generarSupuestoEspecialidad,
   getConvocatoria,
   listarApuntes,
-  type RespuestaLetra
+  listarExamenesOficiales,
+  listarSupuestos,
+  type BloqueCodigo,
+  type CorreccionOficialResult,
+  type DetalleCorreccion,
+  type ExamenOficialResumen,
+  type PreguntaItem,
+  type RespuestaLetra,
+  type SimulacroOficialData,
+  type SupuestoResumen,
+  type TemaItem
 } from './services/api';
 
 type Tab = 'boe' | 'simulacro' | 'apuntes' | 'audio';
@@ -30,8 +44,15 @@ function SnippetText({ html }: { html: string }) {
   );
 }
 
+function etiquetaEstadoCorreccion(estado: DetalleCorreccion['estado_correccion']): string {
+  if (estado === 'RESERVA_ACTIVADA') return 'RESERVA ACTIVADA';
+  if (estado === 'RESERVA_NO_USADA') return 'RESERVA (no computa)';
+  if (estado === 'ANULADA') return 'ANULADA';
+  return 'TITULAR';
+}
+
 export default function App() {
-  const [tab, setTab] = useState<Tab>('boe');
+  const [tab, setTab] = useState<Tab>('simulacro');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('opocore-theme');
     if (saved === 'light' || saved === 'dark') return saved;
@@ -43,37 +64,56 @@ export default function App() {
     localStorage.setItem('opocore-theme', theme);
   }, [theme]);
 
-  const [conv, setConv] = useState<any>(null);
+  const [conv, setConv] = useState<{ codigo: string; nombre: string; temas?: TemaItem[] } | null>(null);
   const [errorUI, setErrorUI] = useState<string | null>(null);
+  const [infoUI, setInfoUI] = useState<string | null>(null);
 
-  // Estado Buscador BOE
+  // Buscador BOE
   const [queryBOE, setQueryBOE] = useState('silencio administrativo');
   const [resBOE, setResBOE] = useState<any[]>([]);
   const [loadingBOE, setLoadingBOE] = useState(false);
   const [articuloAbierto, setArticuloAbierto] = useState<number | null>(null);
 
-  // Estado Simulacro normal (FSRS / Aleatorio)
-  const [preguntas, setPreguntas] = useState<any[]>([]);
+  // Catálogo para los 4 modos
+  const [examenesOficiales, setExamenesOficiales] = useState<ExamenOficialResumen[]>([]);
+  const [supuestosCatalogo, setSupuestosCatalogo] = useState<SupuestoResumen[]>([]);
+  const [examenSelId, setExamenSelId] = useState<string>('');
+  const [supuestoSelId, setSupuestoSelId] = useState<number | ''>('');
+
+  // Configuración Modo 2 (Parte 1 Temario / Mixto)
+  const [bloqueFiltro, setBloqueFiltro] = useState<'TODOS' | BloqueCodigo>('TODOS');
+  const [temaFiltroId, setTemaFiltroId] = useState<number | ''>('');
+  const [limitMixto, setLimitMixto] = useState<number>(40);
+  const [ratioOficial, setRatioOficial] = useState<number>(40);
+  const [incluirRevisar, setIncluirRevisar] = useState<boolean>(true);
+
+  // Configuración Modo 4 (Parte 2 Especialidad)
+  const [origenSupuesto, setOrigenSupuesto] = useState<'MIXTO' | 'OFICIAL' | 'GENERADA'>('MIXTO');
+
+  // Corte CPS (mín. 30%)
+  const [cortePct, setCortePct] = useState<number>(30);
+
+  // Simulacro rápido (FSRS / Test 10)
+  const [preguntas, setPreguntas] = useState<PreguntaItem[]>([]);
   const [respuestas, setRespuestas] = useState<Record<number, RespuestaLetra>>({});
   const [correccion, setCorreccion] = useState<any>(null);
 
-  // Estado Simulacro Oficial TAI 1188 (Parte 1 + Parte 2 elegible + 120 min)
-  const [oficial, setOficial] = useState<any>(null);
+  // Simulacro estructurado (Modos 1, 2, 3, 4 y Completo)
+  const [oficial, setOficial] = useState<SimulacroOficialData | null>(null);
   const [parteActiva, setParteActiva] = useState<1 | 2>(1);
   const [supuestoElegido, setSupuestoElegido] = useState<string | null>(null);
-  const [cortePct, setCortePct] = useState<number>(30);
   const [respOficialP1, setRespOficialP1] = useState<Record<number, RespuestaLetra>>({});
   const [respOficialP2, setRespOficialP2] = useState<Record<number, RespuestaLetra>>({});
-  const [correccionOficial, setCorreccionOficial] = useState<any>(null);
+  const [correccionOficial, setCorreccionOficial] = useState<CorreccionOficialResult | null>(null);
   const [segundosRestantes, setSegundosRestantes] = useState<number>(0);
 
-  // Estado Apuntes
+  // Apuntes
   const [apuntes, setApuntes] = useState<any[]>([]);
   const [tituloApunte, setTituloApunte] = useState('');
   const [contenidoApunte, setContenidoApunte] = useState('');
   const [cruceBOE, setCruceBOE] = useState<any>(null);
 
-  // Estado Audio
+  // Audio
   const [audioData, setAudioData] = useState<any>(null);
   const [loadingAudio, setLoadingAudio] = useState(false);
 
@@ -84,9 +124,21 @@ export default function App() {
     listarApuntes()
       .then(setApuntes)
       .catch(() => setErrorUI('No se pudieron cargar los apuntes.'));
+    listarExamenesOficiales()
+      .then((lista) => {
+        setExamenesOficiales(lista);
+        if (lista.length > 0) setExamenSelId(lista[0].id);
+      })
+      .catch(console.error);
+    listarSupuestos()
+      .then((lista) => {
+        setSupuestosCatalogo(lista);
+        const primeroOficial = lista.find((s) => s.origen === 'OFICIAL') || lista[0];
+        if (primeroOficial) setSupuestoSelId(primeroOficial.id);
+      })
+      .catch(console.error);
   }, []);
 
-  // Cronómetro en vivo para el Simulacro Oficial
   useEffect(() => {
     if (!oficial || correccionOficial || segundosRestantes <= 0) return;
     const timer = setInterval(() => {
@@ -101,7 +153,30 @@ export default function App() {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
-  async function handleBuscarBOE(e: React.FormEvent) {
+  function iniciarSesion(data: SimulacroOficialData, mensajeInfo: string | null = null) {
+    setErrorUI(null);
+    setInfoUI(mensajeInfo);
+    setPreguntas([]);
+    setCorreccion(null);
+    setCorreccionOficial(null);
+    setRespOficialP1({});
+    setRespOficialP2({});
+    setSupuestoElegido(data.supuesto_preseleccionado);
+    setParteActiva(data.alcance === 'parte2' ? 2 : 1);
+    setOficial(data);
+    setSegundosRestantes((data.duracion_minutos || 120) * 60);
+  }
+
+  function cerrarSesion() {
+    setOficial(null);
+    setCorreccionOficial(null);
+    setPreguntas([]);
+    setCorreccion(null);
+    setErrorUI(null);
+    setInfoUI(null);
+  }
+
+  async function handleBuscarBOE(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!queryBOE.trim()) return;
     setErrorUI(null);
@@ -116,8 +191,84 @@ export default function App() {
     }
   }
 
+  // Modo 1: Examen Oficial (Completo o Solo Parte 1)
+  async function handleCargarOficial(alcance: 'completo' | 'parte1') {
+    if (!examenSelId) return;
+    setErrorUI(null);
+    try {
+      const data = await cargarExamenOficial(examenSelId, alcance);
+      iniciarSesion(data);
+    } catch (err: any) {
+      setErrorUI(err.message || 'Error cargando el examen oficial.');
+    }
+  }
+
+  // Modo 2: Parte 1 Temario / Mixto
+  async function handleIniciarParte1Mixto() {
+    setErrorUI(null);
+    try {
+      const data = await generarParte1Mixto({
+        bloque: bloqueFiltro,
+        temaId: temaFiltroId ? Number(temaFiltroId) : null,
+        ratioOficial: ratioOficial / 100,
+        limit: limitMixto,
+        incluirRevisar
+      });
+      if (data.parte1.length === 0) {
+        setErrorUI('No hay preguntas en el banco para ese filtro de bloque/tema.');
+        return;
+      }
+      const st = data.stats;
+      const aviso = st
+        ? `Cargadas ${st.total} de ${st.solicitadas} solicitadas (${st.oficiales_incluidas} oficiales + ${st.generadas_incluidas} propias/demo; ${st.disponibles_en_banco} disponibles en este filtro).`
+        : null;
+      iniciarSesion(data, aviso);
+    } catch (err: any) {
+      setErrorUI(err.message || 'Error generando el simulacro mixto.');
+    }
+  }
+
+  // Modo 3: Supuesto Práctico Oficial concreto
+  async function handleIniciarSupuestoOficial() {
+    if (!supuestoSelId) return;
+    setErrorUI(null);
+    try {
+      const data = await generarSupuestoEspecialidad({ supuestoId: Number(supuestoSelId) });
+      iniciarSesion(data);
+    } catch (err: any) {
+      setErrorUI(err.message || 'Error cargando el supuesto práctico.');
+    }
+  }
+
+  // Modo 4: Simulacro de Supuesto por Especialidad (II+III o II+IV)
+  async function handleIniciarEspecialidad(especialidad: 'II_III' | 'II_IV') {
+    setErrorUI(null);
+    try {
+      const data = await generarSupuestoEspecialidad({
+        especialidad,
+        origen: origenSupuesto
+      });
+      iniciarSesion(data);
+    } catch (err: any) {
+      setErrorUI(err.message || 'Error cargando supuesto para esa especialidad.');
+    }
+  }
+
+  // Extra: Simulacro Completo Mixto (aleatorio)
+  async function handleIniciarOficialMixto() {
+    setErrorUI(null);
+    try {
+      const data = await generarSimulacroOficial();
+      iniciarSesion(data);
+    } catch (err: any) {
+      setErrorUI(err.message || 'Error cargando el simulacro completo.');
+    }
+  }
+
+  // Extra: FSRS / Test Rápido (10)
   async function handleIniciarSimulacro(modo: 'fsrs' | 'convocatoria') {
     setErrorUI(null);
+    setInfoUI(null);
     setOficial(null);
     setCorreccionOficial(null);
     setCorreccion(null);
@@ -127,24 +278,6 @@ export default function App() {
       setPreguntas(data.preguntas || []);
     } catch (err: any) {
       setErrorUI(err.message || 'Error generando el simulacro.');
-    }
-  }
-
-  async function handleIniciarOficial() {
-    setErrorUI(null);
-    setPreguntas([]);
-    setCorreccion(null);
-    setCorreccionOficial(null);
-    setRespOficialP1({});
-    setRespOficialP2({});
-    setSupuestoElegido(null);
-    setParteActiva(1);
-    try {
-      const data = await generarSimulacroOficial();
-      setOficial(data);
-      setSegundosRestantes((data.duracion_minutos || 120) * 60);
-    } catch (err: any) {
-      setErrorUI(err.message || 'Error cargando el simulacro oficial TAI 1188.');
     }
   }
 
@@ -166,31 +299,29 @@ export default function App() {
     if (!oficial) return;
     setErrorUI(null);
     try {
-      const supObj = (oficial.supuestos || []).find((s: any) => s.codigo === supuestoElegido);
+      const supObj = oficial.supuestos.find((s) => s.codigo === supuestoElegido);
       const preguntasP2 = supObj ? supObj.preguntas : [];
 
-      const payload = {
+      const res = await corregirSimulacroOficial({
+        alcance: oficial.alcance,
         supuesto_elegido: supuestoElegido,
         corte_directo_pct: cortePct / 100,
-        respuestas_parte1: oficial.parte1.map((p: any) => ({
+        respuestas_parte1: oficial.parte1.map((p) => ({
           pregunta_id: p.id,
-          respuesta: respOficialP1[p.id] ?? null,
-          es_reserva: p.es_reserva
+          respuesta: respOficialP1[p.id] ?? null
         })),
-        respuestas_parte2: preguntasP2.map((p: any) => ({
+        respuestas_parte2: preguntasP2.map((p) => ({
           pregunta_id: p.id,
-          respuesta: respOficialP2[p.id] ?? null,
-          es_reserva: p.es_reserva
+          respuesta: respOficialP2[p.id] ?? null
         }))
-      };
-      const res = await corregirSimulacroOficial(payload);
+      });
       setCorreccionOficial(res);
     } catch (err: any) {
-      setErrorUI(err.message || 'Error corrigiendo el ejercicio oficial.');
+      setErrorUI(err.message || 'Error corrigiendo el ejercicio.');
     }
   }
 
-  async function handleGuardarApunte(e: React.FormEvent) {
+  async function handleGuardarApunte(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!tituloApunte.trim() || !contenidoApunte.trim()) return;
     setErrorUI(null);
@@ -228,8 +359,15 @@ export default function App() {
     }
   }
 
-  const supuestoActivoObj =
-    oficial?.supuestos?.find((s: any) => s.codigo === supuestoElegido) || null;
+  const temasDisponibles = (conv?.temas || []).filter((t) =>
+    bloqueFiltro === 'TODOS' ? true : t.bloque === bloqueFiltro
+  );
+  const supuestoActivoObj = oficial?.supuestos.find((s) => s.codigo === supuestoElegido) || null;
+  const respondidasP1 = oficial ? oficial.parte1.filter((p) => !p.anulada && respOficialP1[p.id]).length : 0;
+  const respondidasP2 = supuestoActivoObj
+    ? supuestoActivoObj.preguntas.filter((p) => !p.anulada && respOficialP2[p.id]).length
+    : 0;
+  const haySesionActiva = Boolean(oficial || correccionOficial || preguntas.length > 0 || correccion);
 
   return (
     <div className="app-shell">
@@ -238,6 +376,7 @@ export default function App() {
           <h1>OpoCore — {conv ? `Cuerpo ${conv.codigo}` : 'Cargando...'}</h1>
           <span>
             {conv?.nombre || 'Cuerpo de Técnicos Auxiliares de Informática de la Administración del Estado'}
+            {IS_STATIC_MODE ? ' · Modo estático (GitHub Pages)' : ''}
           </span>
         </div>
         <nav className="nav">
@@ -284,6 +423,13 @@ export default function App() {
         <div className="card" style={{ borderLeft: '4px solid var(--danger)' }}>
           <span className="badge err">Error</span>{' '}
           <span style={{ marginLeft: '0.4rem' }}>{errorUI}</span>
+        </div>
+      )}
+
+      {infoUI && !errorUI && (
+        <div className="card" style={{ borderLeft: '4px solid var(--primary)' }}>
+          <span className="badge">Info</span>{' '}
+          <span className="muted" style={{ marginLeft: '0.4rem' }}>{infoUI}</span>
         </div>
       )}
 
@@ -347,87 +493,290 @@ export default function App() {
         </div>
       )}
 
-      {/* TAB 2: SIMULACRO Y FSRS */}
+      {/* TAB 2: SIMULACRO (4 MODOS + FSRS) */}
       {tab === 'simulacro' && (
         <div>
-          <div className="card row" style={{ justifyContent: 'space-between' }}>
-            <div className="row">
-              <button className="btn" onClick={handleIniciarOficial}>
-                Simulacro Oficial TAI 1188 (120 min)
-              </button>
-              <button className="btn btn-secondary" onClick={() => handleIniciarSimulacro('fsrs')}>
-                Repaso Inteligente (FSRS)
-              </button>
-              <button className="btn btn-secondary" onClick={() => handleIniciarSimulacro('convocatoria')}>
-                Simulacro Aleatorio
-              </button>
-            </div>
-            <label className="row muted" style={{ fontSize: '0.85rem' }}>
-              Corte CPS (≥ 30%):
-              <input
-                type="number"
-                min={30}
-                max={80}
-                value={cortePct}
-                onChange={(e) =>
-                  setCortePct(Math.max(30, Math.min(80, Number(e.target.value) || 30)))
-                }
-                className="input"
-                style={{ width: '70px', marginBottom: 0, padding: '0.35rem 0.5rem' }}
-              />
-              %
-            </label>
-          </div>
+          {!haySesionActiva && (
+            <>
+              <div className="grid-2" style={{ marginBottom: '1rem' }}>
+                {/* BLOQUE PARTE 1: MODOS 1 Y 2 */}
+                <div className="card" style={{ marginBottom: 0 }}>
+                  <h2>Parte 1 — Cuestionario (80 + 5)</h2>
 
-          {/* MODO SIMULACRO OFICIAL TAI 1188 */}
-          {oficial && !correccionOficial && (
-            <div>
-              <div className="card row" style={{ justifyContent: 'space-between' }}>
-                <div className="row">
-                  <button
-                    className={parteActiva === 1 ? 'btn' : 'btn btn-secondary'}
-                    onClick={() => setParteActiva(1)}
-                  >
-                    Parte 1: Cuestionario ({oficial.parte1.length})
-                  </button>
-                  <button
-                    className={parteActiva === 2 ? 'btn' : 'btn btn-secondary'}
-                    onClick={() => setParteActiva(2)}
-                  >
-                    Parte 2: Supuesto ({supuestoActivoObj ? supuestoActivoObj.preguntas.length : 'Sin elegir'})
-                  </button>
+                  <p className="muted" style={{ marginBottom: '0.4rem', fontWeight: 600 }}>
+                    Modo 1: Examen oficial histórico
+                  </p>
+                  {examenesOficiales.length > 0 ? (
+                    <div style={{ marginBottom: '1rem' }}>
+                      <select
+                        className="input"
+                        value={examenSelId}
+                        onChange={(e) => setExamenSelId(e.target.value)}
+                      >
+                        {examenesOficiales.map((ex) => (
+                          <option key={ex.id} value={ex.id}>
+                            {ex.titulo} ({ex.total_teoria_titulares}+{ex.total_teoria_reserva} P1 · {ex.total_supuestos} sup.)
+                          </option>
+                        ))}
+                      </select>
+                      <div className="row">
+                        <button className="btn" onClick={() => handleCargarOficial('completo')}>
+                          Examen completo (120 min)
+                        </button>
+                        <button className="btn btn-secondary" onClick={() => handleCargarOficial('parte1')}>
+                          Solo Parte 1
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="muted" style={{ marginBottom: '1rem' }}>
+                      No se han encontrado exámenes oficiales en <code>data/examenes/index.json</code>.
+                    </p>
+                  )}
+
+                  <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.9rem' }}>
+                    <p className="muted" style={{ marginBottom: '0.5rem', fontWeight: 600 }}>
+                      Modo 2: Simulacro por temario / mixto
+                    </p>
+                    <select
+                      className="input"
+                      value={bloqueFiltro}
+                      onChange={(e) => {
+                        setBloqueFiltro(e.target.value as 'TODOS' | BloqueCodigo);
+                        setTemaFiltroId('');
+                      }}
+                    >
+                      <option value="TODOS">Todos los bloques (I–IV)</option>
+                      <option value="BLOQUE_I">Bloque I — Organización del Estado y Adm. Electrónica</option>
+                      <option value="BLOQUE_II">Bloque II — Tecnología básica</option>
+                      <option value="BLOQUE_III">Bloque III — Desarrollo de sistemas</option>
+                      <option value="BLOQUE_IV">Bloque IV — Sistemas y comunicaciones</option>
+                    </select>
+
+                    <select
+                      className="input"
+                      value={temaFiltroId}
+                      onChange={(e) => setTemaFiltroId(e.target.value ? Number(e.target.value) : '')}
+                    >
+                      <option value="">Todos los temas del bloque</option>
+                      {temasDisponibles.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.bloque.replace('_', ' ')} · Tema {t.numero}: {t.titulo.slice(0, 75)}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="row" style={{ marginBottom: '0.6rem' }}>
+                      <label className="muted" style={{ fontSize: '0.85rem' }}>
+                        N.º:{' '}
+                        <select
+                          className="input"
+                          style={{ display: 'inline-block', width: '78px', marginBottom: 0, padding: '0.35rem' }}
+                          value={limitMixto}
+                          onChange={(e) => setLimitMixto(Number(e.target.value))}
+                        >
+                          <option value={10}>10</option>
+                          <option value={20}>20</option>
+                          <option value={40}>40</option>
+                          <option value={80}>80</option>
+                        </select>
+                      </label>
+
+                      <label className="muted" style={{ fontSize: '0.85rem' }}>
+                        Oficiales:{' '}
+                        <select
+                          className="input"
+                          style={{ display: 'inline-block', width: '90px', marginBottom: 0, padding: '0.35rem' }}
+                          value={ratioOficial}
+                          onChange={(e) => setRatioOficial(Number(e.target.value))}
+                        >
+                          <option value={0}>0 %</option>
+                          <option value={40}>40 %</option>
+                          <option value={60}>60 %</option>
+                          <option value={100}>100 %</option>
+                        </select>
+                      </label>
+
+                      <label className="row muted" style={{ fontSize: '0.82rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={incluirRevisar}
+                          onChange={(e) => setIncluirRevisar(e.target.checked)}
+                        />
+                        Incluir «Revisar»
+                      </label>
+                    </div>
+
+                    <button className="btn" onClick={handleIniciarParte1Mixto}>
+                      Iniciar simulacro Parte 1
+                    </button>
+                  </div>
                 </div>
-                <span className={`badge ${segundosRestantes === 0 ? 'err' : ''}`}>
-                  {segundosRestantes === 0
-                    ? 'TIEMPO AGOTADO'
-                    : formatearTiempo(segundosRestantes)}
-                </span>
+
+                {/* BLOQUE PARTE 2: MODOS 3 Y 4 */}
+                <div className="card" style={{ marginBottom: 0 }}>
+                  <h2>Parte 2 — Supuesto Práctico (20 + 5)</h2>
+
+                  <p className="muted" style={{ marginBottom: '0.4rem', fontWeight: 600 }}>
+                    Modo 3: Supuesto práctico oficial
+                  </p>
+                  {supuestosCatalogo.length > 0 ? (
+                    <div style={{ marginBottom: '1rem' }}>
+                      <select
+                        className="input"
+                        value={supuestoSelId}
+                        onChange={(e) => setSupuestoSelId(e.target.value ? Number(e.target.value) : '')}
+                      >
+                        {supuestosCatalogo.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            [{s.origen === 'OFICIAL' ? `Oficial ${s.examen_anio ?? ''}`.trim() : 'Demo'}]{' '}
+                            {s.titulo} ({s.total_titulares}+{s.total_reserva})
+                          </option>
+                        ))}
+                      </select>
+                      <button className="btn" onClick={handleIniciarSupuestoOficial}>
+                        Hacer supuesto seleccionado
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="muted" style={{ marginBottom: '1rem' }}>
+                      No hay supuestos cargados todavía.
+                    </p>
+                  )}
+
+                  <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.9rem' }}>
+                    <p className="muted" style={{ marginBottom: '0.5rem', fontWeight: 600 }}>
+                      Modo 4: Simulacro por especialidad (aleatorio)
+                    </p>
+                    <label className="muted" style={{ display: 'block', marginBottom: '0.6rem', fontSize: '0.85rem' }}>
+                      Origen del supuesto:{' '}
+                      <select
+                        className="input"
+                        style={{ display: 'inline-block', width: '165px', marginBottom: 0, padding: '0.35rem' }}
+                        value={origenSupuesto}
+                        onChange={(e) => setOrigenSupuesto(e.target.value as 'MIXTO' | 'OFICIAL' | 'GENERADA')}
+                      >
+                        <option value="MIXTO">Mixto (oficiales + demo)</option>
+                        <option value="OFICIAL">Solo oficiales</option>
+                        <option value="GENERADA">Solo propios / demo</option>
+                      </select>
+                    </label>
+                    <div className="row">
+                      <button className="btn btn-secondary" onClick={() => handleIniciarEspecialidad('II_III')}>
+                        Bloques II + III (Desarrollo)
+                      </button>
+                      <button className="btn btn-secondary" onClick={() => handleIniciarEspecialidad('II_IV')}>
+                        Bloques II + IV (Sistemas)
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {parteActiva === 1 &&
-                oficial.parte1.map((p: any) => (
-                  <div key={p.id} className="card">
+              {/* BARRA INFERIOR: UTILIDADES Y CORTE */}
+              <div className="card row" style={{ justifyContent: 'space-between' }}>
+                <div className="row">
+                  <button className="btn btn-secondary" onClick={handleIniciarOficialMixto}>
+                    Completo aleatorio (P1 + P2)
+                  </button>
+                  <button className="btn btn-secondary" onClick={() => handleIniciarSimulacro('fsrs')}>
+                    Repaso inteligente (FSRS)
+                  </button>
+                  <button className="btn btn-secondary" onClick={() => handleIniciarSimulacro('convocatoria')}>
+                    Test rápido (10)
+                  </button>
+                </div>
+                <label className="row muted" style={{ fontSize: '0.85rem' }}>
+                  Penalización <strong>-1/3</strong> · Corte CPS (≥ 30%):
+                  <input
+                    type="number"
+                    min={30}
+                    max={80}
+                    value={cortePct}
+                    onChange={(e) => setCortePct(Math.max(30, Math.min(80, Number(e.target.value) || 30)))}
+                    className="input"
+                    style={{ width: '68px', marginBottom: 0, padding: '0.35rem 0.5rem' }}
+                  />
+                  %
+                </label>
+              </div>
+            </>
+          )}
+
+          {/* SESIÓN ACTIVA: MODOS 1, 2, 3, 4 Y COMPLETO */}
+          {oficial && !correccionOficial && (
+            <div>
+              <div className="card">
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.6rem' }}>
+                  <strong>{oficial.convocatoria}</strong>
+                  <div className="row">
+                    <span className={`badge ${segundosRestantes === 0 ? 'err' : ''}`}>
+                      {segundosRestantes === 0 ? 'TIEMPO AGOTADO' : formatearTiempo(segundosRestantes)}
+                    </span>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ fontSize: '0.8rem', padding: '0.3rem 0.65rem' }}
+                      onClick={cerrarSesion}
+                    >
+                      Salir
+                    </button>
+                  </div>
+                </div>
+
+                {oficial.alcance === 'completo' ? (
+                  <div className="row">
+                    <button
+                      className={parteActiva === 1 ? 'btn' : 'btn btn-secondary'}
+                      onClick={() => setParteActiva(1)}
+                    >
+                      Parte 1: Cuestionario ({respondidasP1}/{oficial.parte1.length})
+                    </button>
+                    <button
+                      className={parteActiva === 2 ? 'btn' : 'btn btn-secondary'}
+                      onClick={() => setParteActiva(2)}
+                    >
+                      Parte 2: Supuesto ({supuestoActivoObj ? `${respondidasP2}/${supuestoActivoObj.preguntas.length}` : 'Sin elegir'})
+                    </button>
+                  </div>
+                ) : (
+                  <span className="muted" style={{ fontSize: '0.85rem' }}>
+                    {oficial.alcance === 'parte1'
+                      ? `${respondidasP1} de ${oficial.parte1.filter((p) => !p.anulada).length} contestadas · Penalización ${oficial.penalizacion_etiqueta}`
+                      : `${respondidasP2} de ${(supuestoActivoObj?.preguntas || []).filter((p) => !p.anulada).length} contestadas · Penalización ${oficial.penalizacion_etiqueta}`}
+                  </span>
+                )}
+              </div>
+
+              {oficial.alcance !== 'parte2' && parteActiva === 1 &&
+                oficial.parte1.map((p) => (
+                  <div key={p.id} className="card" style={p.anulada ? { opacity: 0.65 } : undefined}>
                     <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.5rem' }}>
                       <strong>
-                        Pregunta {p.orden} {p.es_reserva ? '(RESERVA)' : ''}
+                        Pregunta {p.numero_oficial ?? p.orden} {p.es_reserva ? '(RESERVA)' : ''}
                       </strong>
-                      <span className="badge">{p.bloque} · Tema {p.tema_numero}</span>
+                      <div className="row">
+                        <span className="badge">{p.origen === 'OFICIAL' ? 'Oficial' : 'Propia/Demo'}</span>
+                        {p.estado_normativo === 'REVISAR' && <span className="badge err">Revisar</span>}
+                        {p.anulada && <span className="badge err">ANULADA</span>}
+                        <span className="badge">{p.bloque.replace('_', ' ')} · T{p.tema_numero}</span>
+                      </div>
                     </div>
-                    <p style={{ marginBottom: '0.75rem' }}>{p.enunciado}</p>
+                    <p style={{ marginBottom: '0.75rem', whiteSpace: 'pre-line' }}>{p.enunciado}</p>
                     {(['A', 'B', 'C', 'D'] as const).map((letra) => (
                       <label key={letra} className="option-label">
                         <input
                           type="radio"
+                          disabled={p.anulada}
                           name={`of-p1-${p.id}`}
                           checked={respOficialP1[p.id] === letra}
                           onChange={() => setRespOficialP1((prev) => ({ ...prev, [p.id]: letra }))}
                         />
                         <span>
-                          <strong>{letra})</strong> {p[`opcion_${letra.toLowerCase()}`]}
+                          <strong>{letra})</strong> {p[`opcion_${letra.toLowerCase()}` as 'opcion_a' | 'opcion_b' | 'opcion_c' | 'opcion_d']}
                         </span>
                       </label>
                     ))}
-                    {respOficialP1[p.id] && (
+                    {respOficialP1[p.id] && !p.anulada && (
                       <button
                         className="btn btn-secondary"
                         style={{ marginTop: '0.4rem', fontSize: '0.8rem', padding: '0.3rem 0.6rem' }}
@@ -439,60 +788,72 @@ export default function App() {
                   </div>
                 ))}
 
-              {parteActiva === 2 && (
+              {oficial.alcance !== 'parte1' && parteActiva === 2 && (
                 <div>
-                  <div className="card" style={{ borderLeft: '4px solid var(--primary)' }}>
-                    <h2>Elige un único supuesto práctico</h2>
-                    <p className="muted" style={{ marginBottom: '0.75rem' }}>
-                      Si no seleccionas ningún supuesto al entregar, la Segunda Parte no se corregirá.
-                    </p>
-                    <div className="row">
-                      {(oficial.supuestos || []).map((s: any) => (
-                        <button
-                          key={s.codigo}
-                          className={supuestoElegido === s.codigo ? 'btn' : 'btn btn-secondary'}
-                          onClick={() => setSupuestoElegido(s.codigo)}
-                        >
-                          {s.titulo}
-                        </button>
-                      ))}
-                      {supuestoElegido && (
-                        <button className="btn btn-secondary" onClick={() => setSupuestoElegido(null)}>
-                          Quitar selección
-                        </button>
-                      )}
+                  {oficial.alcance === 'completo' && (
+                    <div className="card" style={{ borderLeft: '4px solid var(--primary)' }}>
+                      <h2>Elige un único supuesto práctico</h2>
+                      <p className="muted" style={{ marginBottom: '0.75rem' }}>
+                        Si no seleccionas ningún supuesto al entregar, la Segunda Parte no se corregirá.
+                      </p>
+                      <div className="row">
+                        {oficial.supuestos.map((s) => (
+                          <button
+                            key={s.codigo}
+                            className={supuestoElegido === s.codigo ? 'btn' : 'btn btn-secondary'}
+                            onClick={() => setSupuestoElegido(s.codigo)}
+                          >
+                            {s.titulo}
+                          </button>
+                        ))}
+                        {supuestoElegido && (
+                          <button className="btn btn-secondary" onClick={() => setSupuestoElegido(null)}>
+                            Quitar selección
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {supuestoActivoObj && (
                     <div>
-                      <div className="card">
-                        <h2>{supuestoActivoObj.titulo}</h2>
-                        <p>{supuestoActivoObj.enunciado}</p>
+                      <div className="card" style={{ borderLeft: '4px solid var(--primary)' }}>
+                        <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.5rem' }}>
+                          <h2 style={{ marginBottom: 0 }}>{supuestoActivoObj.titulo}</h2>
+                          <span className="badge">{supuestoActivoObj.bloques.map((b) => b.replace('BLOQUE_', 'Bloque ')).join(' + ')}</span>
+                        </div>
+                        <p style={{ whiteSpace: 'pre-line' }}>{supuestoActivoObj.enunciado}</p>
                       </div>
-                      {supuestoActivoObj.preguntas.map((p: any) => (
-                        <div key={p.id} className="card">
+
+                      {supuestoActivoObj.preguntas.map((p) => (
+                        <div key={p.id} className="card" style={p.anulada ? { opacity: 0.65 } : undefined}>
                           <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.5rem' }}>
                             <strong>
-                              Pregunta {p.orden} {p.es_reserva ? '(RESERVA)' : ''}
+                              Pregunta {p.numero_oficial ?? p.orden} {p.es_reserva ? '(RESERVA)' : ''}
                             </strong>
-                            <span className="badge">{p.bloque} · Tema {p.tema_numero}</span>
+                            <div className="row">
+                              <span className="badge">{p.origen === 'OFICIAL' ? 'Oficial' : 'Propia/Demo'}</span>
+                              {p.estado_normativo === 'REVISAR' && <span className="badge err">Revisar</span>}
+                              {p.anulada && <span className="badge err">ANULADA</span>}
+                              <span className="badge">{p.bloque.replace('_', ' ')} · T{p.tema_numero}</span>
+                            </div>
                           </div>
-                          <p style={{ marginBottom: '0.75rem' }}>{p.enunciado}</p>
+                          <p style={{ marginBottom: '0.75rem', whiteSpace: 'pre-line' }}>{p.enunciado}</p>
                           {(['A', 'B', 'C', 'D'] as const).map((letra) => (
                             <label key={letra} className="option-label">
                               <input
                                 type="radio"
+                                disabled={p.anulada}
                                 name={`of-p2-${p.id}`}
                                 checked={respOficialP2[p.id] === letra}
                                 onChange={() => setRespOficialP2((prev) => ({ ...prev, [p.id]: letra }))}
                               />
                               <span>
-                                <strong>{letra})</strong> {p[`opcion_${letra.toLowerCase()}`]}
+                                <strong>{letra})</strong> {p[`opcion_${letra.toLowerCase()}` as 'opcion_a' | 'opcion_b' | 'opcion_c' | 'opcion_d']}
                               </span>
                             </label>
                           ))}
-                          {respOficialP2[p.id] && (
+                          {respOficialP2[p.id] && !p.anulada && (
                             <button
                               className="btn btn-secondary"
                               style={{ marginTop: '0.4rem', fontSize: '0.8rem', padding: '0.3rem 0.6rem' }}
@@ -508,42 +869,63 @@ export default function App() {
                 </div>
               )}
 
-              <button className="btn" onClick={handleCorregirOficial}>
-                Entregar Ejercicio Único (Corregir Parte 1 y Parte 2)
-              </button>
+              <div className="row">
+                <button className="btn" onClick={handleCorregirOficial}>
+                  {oficial.alcance === 'completo'
+                    ? 'Entregar Ejercicio Único (Corregir Parte 1 y Parte 2)'
+                    : oficial.alcance === 'parte1'
+                      ? 'Corregir Parte 1'
+                      : 'Corregir Supuesto Práctico'}
+                </button>
+                <button className="btn btn-secondary" onClick={cerrarSesion}>
+                  Cancelar
+                </button>
+              </div>
             </div>
           )}
 
-          {/* RESULTADO SIMULACRO OFICIAL */}
+          {/* ACTA DE CORRECCIÓN (MODOS 1, 2, 3, 4 Y COMPLETO) */}
           {correccionOficial && (
             <div className="card">
-              <h2>Acta de Corrección — Simulacro Oficial TAI 1188</h2>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.75rem' }}>
+                <h2 style={{ marginBottom: 0 }}>Acta de Corrección — {oficial?.convocatoria}</h2>
+                <button className="btn btn-secondary" onClick={cerrarSesion}>
+                  Nuevo simulacro
+                </button>
+              </div>
+
               <p style={{ marginBottom: '0.75rem' }}>
                 <span className={`badge ${correccionOficial.apto ? 'ok' : 'err'}`}>
                   {correccionOficial.apto ? 'APTO' : 'NO APTO'}
                 </span>{' '}
                 <strong>{correccionOficial.motivo}</strong>
               </p>
+
               <div className="row" style={{ marginBottom: '0.75rem' }}>
-                <span className="badge">Nota Final: {correccionOficial.nota_final_sobre_100} / 100</span>
-                <span className={`badge ${correccionOficial.parte1.supera_corte_25 ? 'ok' : 'err'}`}>
-                  P1: {correccionOficial.parte1.nota_sobre_50} / 50 (directa:{' '}
-                  {correccionOficial.parte1.puntuacion_directa} / mín.{' '}
-                  {correccionOficial.parte1.minimo_directo_exigido})
+                <span className="badge">
+                  Nota Final: {correccionOficial.nota_final_sobre_100} / {correccionOficial.escala_maxima}
                 </span>
+                {correccionOficial.parte1 && (
+                  <span className={`badge ${correccionOficial.parte1.supera_corte_25 ? 'ok' : 'err'}`}>
+                    P1: {correccionOficial.parte1.nota_sobre_50} / 50 (dir. {correccionOficial.parte1.puntuacion_directa} / mín. {correccionOficial.parte1.minimo_directo_exigido})
+                    {correccionOficial.parte1.reservas_activadas > 0
+                      ? ` · +${correccionOficial.parte1.reservas_activadas} reserva activada`
+                      : ''}
+                  </span>
+                )}
                 {correccionOficial.parte2 && (
                   <span className={`badge ${correccionOficial.parte2.supera_corte_25 ? 'ok' : 'err'}`}>
-                    P2: {correccionOficial.parte2.nota_sobre_50} / 50 (directa:{' '}
-                    {correccionOficial.parte2.puntuacion_directa} / mín.{' '}
-                    {correccionOficial.parte2.minimo_directo_exigido})
+                    P2: {correccionOficial.parte2.nota_sobre_50} / 50 (dir. {correccionOficial.parte2.puntuacion_directa} / mín. {correccionOficial.parte2.minimo_directo_exigido})
+                    {correccionOficial.parte2.reservas_activadas > 0
+                      ? ` · +${correccionOficial.parte2.reservas_activadas} reserva activada`
+                      : ''}
                   </span>
                 )}
               </div>
 
               {correccionOficial.criterios_desempate && (
                 <p className="muted" style={{ marginBottom: '1rem', fontSize: '0.85rem' }}>
-                  Datos de desempate — 1.º directa P2:{' '}
-                  <strong>{correccionOficial.criterios_desempate.puntuacion_directa_p2}</strong> · 2.º aciertos P2:{' '}
+                  Desempate — 1.º dir. P2: <strong>{correccionOficial.criterios_desempate.puntuacion_directa_p2}</strong> · 2.º aciertos P2:{' '}
                   <strong>{correccionOficial.criterios_desempate.aciertos_p2}</strong> · 3.º aciertos P1:{' '}
                   <strong>{correccionOficial.criterios_desempate.aciertos_p1}</strong> · 4.º errores P2:{' '}
                   <strong>{correccionOficial.criterios_desempate.errores_p2}</strong> · 5.º errores P1:{' '}
@@ -551,36 +933,66 @@ export default function App() {
                 </p>
               )}
 
-              <h3 style={{ fontSize: '1rem', marginBottom: '0.5rem' }}>
-                Detalle Parte 1 (corte aplicado: {correccionOficial.corte_directo_pct_aplicado}%)
-              </h3>
-              {correccionOficial.parte1.detalle.map((d: any) => (
-                <div key={`p1-${d.pregunta_id}`} style={{ padding: '0.6rem 0', borderTop: '1px solid var(--border)' }}>
-                  <strong>
-                    {d.enunciado} {d.es_reserva ? '(RESERVA)' : ''}
-                  </strong>
-                  <p className="muted">
-                    Tu respuesta: <strong>{d.tu_respuesta || 'Blanco'}</strong> | Correcta:{' '}
-                    <strong>{d.correcta}</strong> ({d.resultado})
-                  </p>
-                  {d.explicacion && <p className="muted">{d.explicacion}</p>}
-                  {d.referencia_boe && <span className="badge">{d.referencia_boe}</span>}
-                </div>
-              ))}
+              {correccionOficial.parte1 && (
+                <>
+                  <h3 style={{ fontSize: '1rem', marginBottom: '0.5rem' }}>
+                    Detalle Parte 1 (corte: {correccionOficial.corte_directo_pct_aplicado}% · {correccionOficial.parte1.aciertos} aciertos, {correccionOficial.parte1.errores} errores, {correccionOficial.parte1.en_blanco} blanco)
+                  </h3>
+                  {correccionOficial.parte1.detalle.map((d) => (
+                    <div key={`p1-${d.pregunta_id}`} style={{ padding: '0.6rem 0', borderTop: '1px solid var(--border)' }}>
+                      <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.2rem' }}>
+                        <strong>
+                          {d.numero_oficial ? `#${d.numero_oficial} ` : ''}
+                          {d.enunciado}
+                        </strong>
+                        <div className="row">
+                          <span className="badge">{etiquetaEstadoCorreccion(d.estado_correccion)}</span>
+                          <span className={`badge ${d.resultado === 'ACIERTO' ? 'ok' : d.resultado === 'ERROR' || d.resultado === 'ANULADA' ? 'err' : ''}`}>
+                            {d.resultado}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="muted">
+                        Tu respuesta: <strong>{d.tu_respuesta || 'Blanco'}</strong>
+                        {!d.anulada && (
+                          <>
+                            {' '}| Correcta: <strong>{d.correcta}</strong>
+                          </>
+                        )}
+                      </p>
+                      {d.explicacion && <p className="muted">{d.explicacion}</p>}
+                      {d.referencia_boe && <span className="badge">{d.referencia_boe}</span>}
+                    </div>
+                  ))}
+                </>
+              )}
 
               {correccionOficial.parte2 && (
                 <>
                   <h3 style={{ fontSize: '1rem', marginTop: '1rem', marginBottom: '0.5rem' }}>
-                    Detalle Parte 2 ({correccionOficial.supuesto_elegido})
+                    Detalle Parte 2 (corte: {correccionOficial.corte_directo_pct_aplicado}% · {correccionOficial.parte2.aciertos} aciertos, {correccionOficial.parte2.errores} errores, {correccionOficial.parte2.en_blanco} blanco)
                   </h3>
-                  {correccionOficial.parte2.detalle.map((d: any) => (
+                  {correccionOficial.parte2.detalle.map((d) => (
                     <div key={`p2-${d.pregunta_id}`} style={{ padding: '0.6rem 0', borderTop: '1px solid var(--border)' }}>
-                      <strong>
-                        {d.enunciado} {d.es_reserva ? '(RESERVA)' : ''}
-                      </strong>
+                      <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.2rem' }}>
+                        <strong>
+                          {d.numero_oficial ? `#${d.numero_oficial} ` : ''}
+                          {d.enunciado}
+                        </strong>
+                        <div className="row">
+                          <span className="badge">{etiquetaEstadoCorreccion(d.estado_correccion)}</span>
+                          <span className={`badge ${d.resultado === 'ACIERTO' ? 'ok' : d.resultado === 'ERROR' || d.resultado === 'ANULADA' ? 'err' : ''}`}>
+                            {d.resultado}
+                          </span>
+                        </div>
+                      </div>
                       <p className="muted">
-                        Tu respuesta: <strong>{d.tu_respuesta || 'Blanco'}</strong> | Correcta:{' '}
-                        <strong>{d.correcta}</strong> ({d.resultado})
+                        Tu respuesta: <strong>{d.tu_respuesta || 'Blanco'}</strong>
+                        {!d.anulada && (
+                          <>
+                            {' '}| Correcta: <strong>{d.correcta}</strong>
+                          </>
+                        )}
                       </p>
                       {d.explicacion && <p className="muted">{d.explicacion}</p>}
                       {d.referencia_boe && <span className="badge">{d.referencia_boe}</span>}
@@ -591,27 +1003,28 @@ export default function App() {
             </div>
           )}
 
-          {/* MODO NORMAL (FSRS / ALEATORIO) */}
+          {/* MODO RÁPIDO (FSRS / TEST 10) */}
           {correccion && (
             <div className="card">
-              <h2>Resultado del simulacro (-1/3)</h2>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.75rem' }}>
+                <h2 style={{ marginBottom: 0 }}>Resultado del repaso (-1/3)</h2>
+                <button className="btn btn-secondary" onClick={cerrarSesion}>
+                  Volver
+                </button>
+              </div>
               <div className="row" style={{ marginBottom: '0.75rem' }}>
                 <span className={`badge ${correccion.resumen.aprobado_corte_25 ? 'ok' : 'err'}`}>
-                  Nota: {correccion.resumen.nota_sobre_50} / 50 (directa:{' '}
-                  {correccion.resumen.puntuacion_directa})
+                  Nota: {correccion.resumen.nota_sobre_50} / 50 (dir. {correccion.resumen.puntuacion_directa})
                 </span>
                 <span className="badge ok">Aciertos: {correccion.resumen.aciertos}</span>
-                <span className="badge err">
-                  Errores: {correccion.resumen.errores} (-{correccion.resumen.penalizacion_aplicada})
-                </span>
+                <span className="badge err">Errores: {correccion.resumen.errores} (-{correccion.resumen.penalizacion_aplicada})</span>
                 <span className="badge">En blanco: {correccion.resumen.en_blanco}</span>
               </div>
-              {correccion.detalle.map((d: any) => (
+              {correccion.detalle.map((d: DetalleCorreccion) => (
                 <div key={d.pregunta_id} style={{ padding: '0.6rem 0', borderTop: '1px solid var(--border)' }}>
                   <strong>{d.enunciado}</strong>
                   <p className="muted">
-                    Tu respuesta: <strong>{d.tu_respuesta || 'Blanco'}</strong> | Correcta:{' '}
-                    <strong>{d.correcta}</strong> ({d.resultado})
+                    Tu respuesta: <strong>{d.tu_respuesta || 'Blanco'}</strong> | Correcta: <strong>{d.correcta}</strong> ({d.resultado})
                   </p>
                   {d.explicacion && <p className="muted">{d.explicacion}</p>}
                   {d.referencia_boe && <span className="badge">{d.referencia_boe}</span>}
@@ -626,7 +1039,10 @@ export default function App() {
                 <div key={p.id} className="card">
                   <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.5rem' }}>
                     <strong>Pregunta {idx + 1}</strong>
-                    <span className="badge">{p.bloque} · Tema {p.tema_numero}</span>
+                    <div className="row">
+                      <span className="badge">{p.origen === 'OFICIAL' ? 'Oficial' : 'Propia/Demo'}</span>
+                      <span className="badge">{p.bloque.replace('_', ' ')} · T{p.tema_numero}</span>
+                    </div>
                   </div>
                   <p style={{ marginBottom: '0.75rem' }}>{p.enunciado}</p>
                   {(['A', 'B', 'C', 'D'] as const).map((letra) => (
@@ -638,7 +1054,7 @@ export default function App() {
                         onChange={() => setRespuestas((prev) => ({ ...prev, [p.id]: letra }))}
                       />
                       <span>
-                        <strong>{letra})</strong> {p[`opcion_${letra.toLowerCase()}`]}
+                        <strong>{letra})</strong> {p[`opcion_${letra.toLowerCase()}` as 'opcion_a' | 'opcion_b' | 'opcion_c' | 'opcion_d']}
                       </span>
                     </label>
                   ))}
@@ -653,9 +1069,14 @@ export default function App() {
                   )}
                 </div>
               ))}
-              <button className="btn" onClick={handleCorregir}>
-                Corregir y actualizar FSRS
-              </button>
+              <div className="row">
+                <button className="btn" onClick={handleCorregir}>
+                  Corregir y actualizar FSRS
+                </button>
+                <button className="btn btn-secondary" onClick={cerrarSesion}>
+                  Cancelar
+                </button>
+              </div>
             </div>
           )}
         </div>
