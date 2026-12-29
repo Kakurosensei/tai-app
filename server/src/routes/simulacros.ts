@@ -163,9 +163,9 @@ function getStatementsFsrs() {
 
 function evaluarParteConReservas(
   items: ItemRespuesta[],
-  getPregunta: ReturnType<typeof db.prepare>,
-  getFsrs: ReturnType<typeof db.prepare>,
-  upsertFsrs: ReturnType<typeof db.prepare>,
+  getPregunta: { get: (...params: any[]) => any; run: (...params: any[]) => any },
+  getFsrs: { get: (...params: any[]) => any; run: (...params: any[]) => any },
+  upsertFsrs: { get: (...params: any[]) => any; run: (...params: any[]) => any },
   usuarioId: string,
   divisor: number,
   pctAplicado: number,
@@ -714,7 +714,7 @@ router.get('/supuesto-especialidad', (req, res) => {
   `).all(CONVOCATORIA_ID) as Record<string, any>[];
 
   const candidatos = supsRaw
-    .map((s) => ({ ...s, bloques: parseBloques(String(s.bloques_json)) }))
+    .map((s): Record<string, any> & { bloques: string[] } => ({ ...s, bloques: parseBloques(String(s.bloques_json)) }))
     .filter((s) => {
       if (supuestoIdParam) return Number(s.id) === supuestoIdParam;
       if (!coincideEspecialidad(s.bloques, especialidad)) return false;
@@ -797,7 +797,7 @@ router.get('/oficial-1188', (_req, res) => {
     WHERE s.convocatoria_id = ?
   `).all(CONVOCATORIA_ID) as Record<string, any>[];
 
-  const conBloques = supuestosRaw.map((s) => ({ ...s, bloques: parseBloques(String(s.bloques_json)) }));
+  const conBloques = supuestosRaw.map((s): Record<string, any> & { bloques: string[] } => ({ ...s, bloques: parseBloques(String(s.bloques_json)) }));
   const ramaA = shuffle(conBloques.filter((s) => coincideEspecialidad(s.bloques, 'II_III')));
   const ramaB = shuffle(conBloques.filter((s) => coincideEspecialidad(s.bloques, 'II_IV')));
 
