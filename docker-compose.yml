@@ -1,0 +1,16 @@
+services:
+  tai-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tai-app
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - DB_PATH=/app/data/db/opo_core.sqlite
+      - PIPER_MODEL_PATH=/app/models/es_ES-davefx-medium.onnx
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models:ro
